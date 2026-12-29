@@ -23,6 +23,8 @@
     * {
       box-sizing: border-box;
       -webkit-tap-highlight-color: transparent;
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
       user-select: none;
     }
 
@@ -252,7 +254,7 @@
 
         <div class="flex items-baseline justify-between gap-2 my-1">
           <div class="flex items-baseline gap-2">
-            <span id="lcdChannel" class="text-4xl font-black tracking-tight leading-none">CH 01</span>
+            <span id="lcdChannel" class="text-3xl sm:text-4xl font-black tracking-tight leading-none whitespace-nowrap">CH 01</span>
             <span id="lcdFreq" class="text-xs opacity-75">462.5625</span>
           </div>
           <span id="lcdTimer" class="text-base font-bold tabular-nums">00:00.0</span>
@@ -399,6 +401,10 @@
               <input id="turnUserInput" type="text" placeholder="Username" class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[10px] font-mono text-zinc-200 focus:outline-none" />
               <input id="turnPassInput" type="password" placeholder="Credential" class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[10px] font-mono text-zinc-200 focus:outline-none" />
             </div>
+            <label class="flex items-center justify-between gap-2 pt-1 text-[10px] text-zinc-400 cursor-pointer">
+              <span>Force Relay Only (best for strict 4G/5G)</span>
+              <input id="forceTurnToggle" type="checkbox" class="accent-orange-500 w-3.5 h-3.5" />
+            </label>
             <button id="saveTurnBtn" class="w-full py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] font-semibold">Save Relay Settings</button>
           </div>
         </details>
@@ -476,14 +482,18 @@
         audioCtx: null,
         micStream: null,
         analyser: null,
+        remoteAnalyser: null,
+        activePlayback: null,
         mediaRecorder: null,
         recordedChunks: [],
         demoPhase: 0,
+        wakeLock: null,
         // PeerJS / WebRTC state
         peer: null,
         mediaCall: null,
         dataChannel: null,
         roomCode: '',
+        peerCallsign: '',
         rtcConnected: false,
         rtcStatus: 'Idle',
         hasRemoteAudio: false,
@@ -528,6 +538,7 @@
       const turnUrlInput = $('turnUrlInput');
       const turnUserInput = $('turnUserInput');
       const turnPassInput = $('turnPassInput');
+      const forceTurnToggle = $('forceTurnToggle');
 
       let toastTimer = null;
       function showToast(msg) {
@@ -687,7 +698,7 @@
         } else if (state.playing) {
           lcdScreen.classList.add('rx');
           pttOuter.classList.add('active-rx');
-          lcdStatus.textContent = 'RX · RECEIVING';
+          lcdStatus.textContent = state.peerCallsign ? `RX · ${state.peerCallsign}` : 'RX · RECEIVING';
           statusLed.className += 'bg-sky-400 shadow-[0_0_10px_#38bdf8] blink';
           pttBtn.classList.remove('pressed');
           pttLabel.textContent = state.latch ? 'TAP' : 'HOLD';
@@ -790,10 +801,21 @@
         renderLogs();
       }
 
+      function stopActivePlayback() {
+        if (!state.activePlayback) return;
+        try {
+          if (typeof state.activePlayback.stop === 'function') state.activePlayback.stop();
+          else if (typeof state.activePlayback.pause === 'function') state.activePlayback.pause();
+        } catch (e) {}
+        state.activePlayback = null;
+      }
+
       // Play a recorded Blob with optional radio bandpass filter
       async function playRecordedBlob(blob) {
         if (!blob) return;
+        stopActivePlayback();
         const ctx = ensureAudioCtx();
+        state.peerCallsign = '';
         state.playing = true;
         renderUI();
 
@@ -826,7 +848,9 @@
             tail.connect(gain);
             gain.connect(ctx.destination);
 
+            state.activePlayback = src;
             src.onended = () => {
+              if (state.activePlayback === src) state.activePlayback = null;
               state.playing = false;
               playRogerBeep();
               renderUI();
@@ -840,7 +864,9 @@
 
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
+        state.activePlayback = audio;
         audio.onended = () => {
+          if (state.activePlayback === audio) state.activePlayback = null;
           URL.revokeObjectURL(url);
           state.playing = false;
           playRogerBeep();
@@ -859,7 +885,11 @@
 
       // Microphone access helper
       async function ensureMic() {
-        if (state.micStream && state.micStream.active) return state.micStream;
+        if (state.micStream && state.micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+          return state.micStream;
+        }
+        state.micStream = null;
+        state.analyser = null;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           return null;
         }
@@ -938,12 +968,15 @@
         if (state.transmitting && state.analyser) {
           freqData = new Uint8Array(state.analyser.frequencyBinCount);
           state.analyser.getByteFrequencyData(freqData);
+        } else if (state.playing && state.remoteAnalyser) {
+          freqData = new Uint8Array(state.remoteAnalyser.frequencyBinCount);
+          state.remoteAnalyser.getByteFrequencyData(freqData);
         }
 
         ctx.fillStyle = color;
         for (let i = 0; i < barCount; i++) {
           let level = 0.08;
-          if (state.transmitting && freqData) {
+          if ((state.transmitting || state.playing) && freqData) {
             const idx = Math.min(freqData.length - 1, Math.floor((i / barCount) * freqData.length * 0.7));
             level = Math.max(0.12, freqData[idx] / 255);
           } else if (state.transmitting || state.playing) {
@@ -974,7 +1007,12 @@
         updateTimer();
 
         const stream = await ensureMic();
-        if (!state.transmitting) return; // released while waiting for permission
+        if (!state.transmitting) {
+          if (stream && state.mode === 'live') {
+            stream.getAudioTracks().forEach((t) => { t.enabled = false; });
+          }
+          return;
+        }
 
         if (stream) {
           stream.getAudioTracks().forEach((t) => { t.enabled = true; });
@@ -1075,21 +1113,60 @@
         return out;
       }
 
-      function buildIceServers() {
+      async function requestWakeLock() {
+        try {
+          if ('wakeLock' in navigator && !state.wakeLock) {
+            state.wakeLock = await navigator.wakeLock.request('screen');
+            state.wakeLock.addEventListener('release', () => { state.wakeLock = null; });
+          }
+        } catch (e) { /* unsupported or battery saver */ }
+      }
+
+      function releaseWakeLock() {
+        if (state.wakeLock) {
+          try { state.wakeLock.release(); } catch (e) {}
+          state.wakeLock = null;
+        }
+      }
+
+      function buildRtcConfig() {
         const servers = [
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun.relay.metered.ca:80' },
         ];
-        const turnUrl = loadPref('fc_turn_url', '').trim();
+        let turnUrl = loadPref('fc_turn_url', '').trim();
         const turnUser = loadPref('fc_turn_user', '').trim();
         const turnPass = loadPref('fc_turn_pass', '').trim();
+        const forceRelay = loadPref('fc_turn_force', '0') === '1';
+        let hasTurn = false;
+
         if (turnUrl) {
-          const entry = { urls: turnUrl };
-          if (turnUser) entry.username = turnUser;
-          if (turnPass) entry.credential = turnPass;
-          servers.push(entry);
+          if (!/^turns?:/i.test(turnUrl)) turnUrl = 'turn:' + turnUrl;
+          hasTurn = true;
+          if (turnUrl.includes('global.relay.metered.ca')) {
+            const urls = [
+              'turn:global.relay.metered.ca:80',
+              'turn:global.relay.metered.ca:80?transport=tcp',
+              'turn:global.relay.metered.ca:443',
+              'turns:global.relay.metered.ca:443?transport=tcp',
+            ];
+            urls.forEach((u) => {
+              const entry = { urls: u };
+              if (turnUser) entry.username = turnUser;
+              if (turnPass) entry.credential = turnPass;
+              servers.push(entry);
+            });
+          } else {
+            const entry = { urls: turnUrl };
+            if (turnUser) entry.username = turnUser;
+            if (turnPass) entry.credential = turnPass;
+            servers.push(entry);
+          }
         }
-        return servers;
+        const cfg = { iceServers: servers };
+        if (forceRelay && hasTurn) cfg.iceTransportPolicy = 'relay';
+        return cfg;
       }
 
       function closePeer() {
@@ -1108,7 +1185,10 @@
         state.rtcConnected = false;
         state.hasRemoteAudio = false;
         state.audioBlocked = false;
+        state.peerCallsign = '';
+        state.remoteAnalyser = null;
         remoteAudio.srcObject = null;
+        releaseWakeLock();
         state.rtcStatus = 'Idle';
         renderUI();
       }
@@ -1118,8 +1198,10 @@
         conn.on('open', () => {
           state.rtcConnected = true;
           state.rtcStatus = 'Connected';
+          requestWakeLock();
           addLog({ kind: 'sys', tag: 'SYS', from: 'LINK', note: `Room ${state.roomCode} linked` });
           showToast('Walkie-talkie linked!');
+          closePairModal();
           renderUI();
         });
         conn.on('close', () => {
@@ -1136,13 +1218,21 @@
             const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
             if (!msg || !msg.type) return;
             if (msg.type === 'tx_start') {
+              state.peerCallsign = msg.from || 'PEER';
               state.playing = true;
               playTxStartBeep();
               renderUI();
             } else if (msg.type === 'tx_end') {
               state.playing = false;
+              state.peerCallsign = '';
               playRogerBeep();
               addLog({ kind: 'rx', tag: 'RX', from: msg.from || 'PEER', note: `${msg.dur || '0.0'}s live` });
+              renderUI();
+            } else if (msg.type === 'ch_sync' && typeof msg.idx === 'number' && CHANNELS[msg.idx]) {
+              state.channelIdx = msg.idx;
+              savePref('fc_ch', String(state.channelIdx));
+              playTone(840, 0, 0.04, 0.05, 'triangle');
+              showToast(`Peer switched to CH ${String(CHANNELS[msg.idx].id).padStart(2, '0')}`);
               renderUI();
             } else if (msg.type === 'alert') {
               playTone(988, 0, 0.09, 0.1, 'square');
@@ -1160,6 +1250,16 @@
           remoteAudio.srcObject = remoteStream;
           remoteAudio.muted = false;
           state.hasRemoteAudio = tracks.length > 0;
+          try {
+            const ctx = ensureAudioCtx();
+            if (ctx && tracks.length > 0) {
+              const rSrc = ctx.createMediaStreamSource(remoteStream);
+              const rAnalyser = ctx.createAnalyser();
+              rAnalyser.fftSize = 128;
+              rSrc.connect(rAnalyser);
+              state.remoteAnalyser = rAnalyser;
+            }
+          } catch (e) { /* keep audio element playback unaffected */ }
           state.rtcConnected = true;
           const p = remoteAudio.play();
           if (p && typeof p.then === 'function') {
@@ -1200,7 +1300,7 @@
         }
         return new Peer(peerId, {
           debug: 0,
-          config: { iceServers: buildIceServers() },
+          config: buildRtcConfig(),
         });
       }
 
@@ -1226,8 +1326,12 @@
           showToast(`Room ${code} ready — share code or link`);
         });
         peer.on('connection', (conn) => bindDataConnection(conn));
-        peer.on('call', (call) => {
-          call.answer(stream || undefined);
+        peer.on('call', async (call) => {
+          const liveStream = await ensureMic();
+          if (liveStream && !state.transmitting) {
+            liveStream.getAudioTracks().forEach((t) => { t.enabled = false; });
+          }
+          call.answer(liveStream || undefined);
           bindMediaCall(call);
         });
         peer.on('error', (err) => {
@@ -1263,11 +1367,11 @@
           if (stream) {
             const call = peer.call(targetId, stream);
             bindMediaCall(call);
+            state.rtcStatus = `Connecting to ${code}…`;
           } else {
             showToast('Allow microphone access so voice can connect');
-            state.rtcStatus = 'Data linked — Mic blocked';
+            state.rtcStatus = 'Mic blocked — voice disabled';
           }
-          state.rtcStatus = `Connecting to ${code}…`;
           renderUI();
         });
         peer.on('error', (err) => {
@@ -1319,10 +1423,17 @@
         renderUI();
       });
 
+      function syncChannelToPeer() {
+        if (state.dataChannel && state.dataChannel.open) {
+          state.dataChannel.send(JSON.stringify({ type: 'ch_sync', idx: state.channelIdx }));
+        }
+      }
+
       $('chDownBtn').addEventListener('click', () => {
         state.channelIdx = (state.channelIdx - 1 + CHANNELS.length) % CHANNELS.length;
         savePref('fc_ch', String(state.channelIdx));
         playTone(720, 0, 0.03, 0.05, 'triangle');
+        syncChannelToPeer();
         renderUI();
       });
 
@@ -1330,6 +1441,7 @@
         state.channelIdx = (state.channelIdx + 1) % CHANNELS.length;
         savePref('fc_ch', String(state.channelIdx));
         playTone(880, 0, 0.03, 0.05, 'triangle');
+        syncChannelToPeer();
         renderUI();
       });
 
@@ -1362,6 +1474,7 @@
         state.channelIdx = parseInt(btn.dataset.chIdx, 10) || 0;
         savePref('fc_ch', String(state.channelIdx));
         playTone(900, 0, 0.04, 0.05, 'triangle');
+        syncChannelToPeer();
         renderUI();
         closeChannelModal();
       });
@@ -1418,6 +1531,7 @@
       };
       pttBtn.addEventListener('pointerup', releasePtt);
       pttBtn.addEventListener('pointercancel', releasePtt);
+      pttBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 
       // Spacebar hold-to-talk
       window.addEventListener('keydown', (e) => {
@@ -1490,11 +1604,19 @@
 
       $('joinRoomBtn').addEventListener('click', () => joinRoom(joinCodeInput.value));
 
+      joinCodeInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          joinRoom(joinCodeInput.value);
+        }
+      });
+
       $('saveTurnBtn').addEventListener('click', () => {
         savePref('fc_turn_url', turnUrlInput.value.trim());
         savePref('fc_turn_user', turnUserInput.value.trim());
         savePref('fc_turn_pass', turnPassInput.value.trim());
-        showToast('TURN relay settings saved');
+        savePref('fc_turn_force', forceTurnToggle.checked ? '1' : '0');
+        showToast('TURN relay settings saved — reconnect to apply');
       });
 
       $('disconnectRtcBtn').addEventListener('click', () => {
@@ -1525,6 +1647,28 @@
       turnUrlInput.value = loadPref('fc_turn_url', '');
       turnUserInput.value = loadPref('fc_turn_user', '');
       turnPassInput.value = loadPref('fc_turn_pass', '');
+      forceTurnToggle.checked = loadPref('fc_turn_force', '0') === '1';
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          closeChannelModal();
+          closePairModal();
+          closeHelp();
+        }
+      });
+
+      const netConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      if (netConn && typeof netConn.addEventListener === 'function') {
+        netConn.addEventListener('change', updateNetworkBadge);
+      }
+      window.addEventListener('online', updateNetworkBadge);
+      window.addEventListener('offline', updateNetworkBadge);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && state.rtcConnected) {
+          requestWakeLock();
+        }
+      });
+
       try {
         const params = new URLSearchParams(window.location.search);
         const urlRoom = params.get('room');
