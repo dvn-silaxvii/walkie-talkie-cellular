@@ -391,10 +391,13 @@
             <div id="myRoomCode" class="flex-1 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-center font-mono text-base font-bold tracking-[0.22em] text-emerald-300 select-all">-----</div>
             <button id="hostRoomBtn" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shrink-0">Start</button>
           </div>
-          <div class="grid grid-cols-3 gap-1.5 mt-2">
-            <button id="copyRoomCodeBtn" class="py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium">Copy Code</button>
-            <button id="copyRoomLinkBtn" class="py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sky-300 text-[11px] font-medium">Copy Link</button>
-            <button id="shareRoomLinkBtn" class="py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-semibold">Share</button>
+          <div class="grid grid-cols-2 gap-1.5 mt-2">
+            <button id="shareWhatsAppBtn" class="py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold">Send via WhatsApp</button>
+            <button id="shareSmsBtn" class="py-2 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-semibold">Send via SMS</button>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5 mt-1.5">
+            <button id="copyRoomLinkBtn" class="py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sky-300 text-[11px] font-medium">Copy Short Link</button>
+            <button id="copyRoomCodeBtn" class="py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium">Copy Code Only</button>
           </div>
         </div>
 
@@ -942,9 +945,9 @@
         state.activePlayback = null;
       }
 
-      // Play a recorded Blob with optional radio bandpass filter
-      async function playRecordedBlob(blob) {
-        if (!blob) return;
+      // Play a recorded PCM buffer or Blob with optional radio bandpass filter
+      async function playRecordedBlob(blob, pcmSamples = null, sampleRate = 44100) {
+        if (!blob && !pcmSamples) return;
         stopActivePlayback();
         const ctx = ensureAudioCtx();
         state.peerCallsign = '';
@@ -953,8 +956,15 @@
 
         try {
           if (ctx) {
-            const arr = await blob.arrayBuffer();
-            const audioBuf = await ctx.decodeAudioData(arr.slice(0));
+            if (ctx.state === 'suspended') await ctx.resume();
+            let audioBuf = null;
+            if (pcmSamples && pcmSamples.length > 0) {
+              audioBuf = ctx.createBuffer(1, pcmSamples.length, sampleRate);
+              audioBuf.copyToChannel(pcmSamples, 0);
+            } else if (blob) {
+              const arr = await blob.arrayBuffer();
+              audioBuf = await ctx.decodeAudioData(arr.slice(0));
+            }
             const src = ctx.createBufferSource();
             src.buffer = audioBuf;
 
@@ -1287,7 +1297,7 @@
               const src = state.micSourceNode || ctx.createMediaStreamSource(stream);
               const proc = ctx.createScriptProcessor(4096, 1, 1);
               const silentGain = ctx.createGain();
-              silentGain.gain.value = 0; // keep node running without echo feedback
+              silentGain.gain.value = 0.0001; // non-zero prevents mobile browsers from suspending the audio graph
               proc.onaudioprocess = (ev) => {
                 if (!state.isPcmRecording) return;
                 const input = ev.inputBuffer.getChannelData(0);
@@ -1340,16 +1350,37 @@
             stopPcmNodes();
             state.pcmBuffers = [];
             if (chunks.length > 0) {
+              let totalLen = 0;
+              let peak = 0;
+              for (let i = 0; i < chunks.length; i++) {
+                totalLen += chunks[i].length;
+                for (let j = 0; j < chunks[i].length; j++) {
+                  const v = Math.abs(chunks[i][j]);
+                  if (v > peak) peak = v;
+                }
+              }
+              const merged = new Float32Array(totalLen);
+              let off = 0;
+              for (let i = 0; i < chunks.length; i++) {
+                merged.set(chunks[i], off);
+                off += chunks[i].length;
+              }
               const wavBlob = encodeWavBlob(chunks, sr);
-              addDebug(`Captured WAV (${(wavBlob.size / 1024).toFixed(1)} KB)`);
+              const peakPct = Math.round(peak * 100);
+              addDebug(`Captured ${dur}s PCM (${sr}Hz, peak ${peakPct}%)`);
+              if (peak < 0.002) {
+                showToast('Mic captured silence — check permissions or Bluetooth');
+              }
               addLog({
                 kind: 'tx',
                 tag: 'ECHO',
                 from: state.callsign,
-                note: `${dur}s WAV`,
+                note: `${dur}s · peak ${peakPct}%`,
                 audioBlob: wavBlob,
+                pcmSamples: merged,
+                sampleRate: sr,
               });
-              playRecordedBlob(wavBlob);
+              playRecordedBlob(wavBlob, merged, sr);
             } else {
               showToast('Hold button slightly longer to record');
               playRogerBeep();
@@ -1889,7 +1920,7 @@
         const btn = e.target.closest('[data-play-id]');
         if (!btn) return;
         const item = state.logs.find((l) => l.id === btn.dataset.playId);
-        if (item && item.audioBlob) playRecordedBlob(item.audioBlob);
+        if (item && (item.audioBlob || item.pcmSamples)) playRecordedBlob(item.audioBlob, item.pcmSamples, item.sampleRate);
       });
       $('clearLogBtn').addEventListener('click', () => {
         state.logs = [];
@@ -1926,61 +1957,67 @@
         copyText(state.roomCode, `Code ${state.roomCode} copied`);
       });
 
-      function encodeInvitePayload(obj) {
-        const json = JSON.stringify(obj);
-        const bytes = new TextEncoder().encode(json);
+      function toUrlB64(text) {
+        const bytes = new TextEncoder().encode(text);
         let bin = '';
         for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
         return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       }
 
-      function decodeInvitePayload(str) {
+      function fromUrlB64(str) {
         const pad = str.length % 4 ? '='.repeat(4 - (str.length % 4)) : '';
         const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return JSON.parse(new TextDecoder().decode(bytes));
+        return new TextDecoder().decode(bytes);
+      }
+
+      // Compact invite encoding (~60% shorter than JSON; still decodes legacy JSON invites)
+      function decodeInvitePayload(str) {
+        const raw = fromUrlB64(str);
+        if (raw.startsWith('{')) return JSON.parse(raw);
+        const parts = raw.split('|');
+        const host = parts[1] === 'm' ? 'turn:global.relay.metered.ca:80' : (parts[1] || '');
+        return {
+          r: parts[0] || '',
+          u: host,
+          n: parts[2] || '',
+          p: parts[3] || '',
+          f: parts[4] === '1' ? 1 : 0,
+        };
       }
 
       function buildInviteUrl() {
         persistTurnInputs();
         const base = window.location.href.split('?')[0].split('#')[0];
-        const payload = { r: state.roomCode };
         const turnUrl = loadPref('fc_turn_url', '').trim();
         const turnUser = loadPref('fc_turn_user', '').trim();
         const turnPass = loadPref('fc_turn_pass', '').trim();
-        const forceRelay = loadPref('fc_turn_force', '0') === '1';
-        if (turnUrl) {
-          payload.u = turnUrl;
-          if (turnUser) payload.n = turnUser;
-          if (turnPass) payload.p = turnPass;
-          if (forceRelay) payload.f = 1;
+        const forceRelay = loadPref('fc_turn_force', '0') === '1' ? '1' : '0';
+        if (!turnUrl) {
+          return `${base}#i=${toUrlB64(state.roomCode)}`;
         }
-        return `${base}#invite=${encodeInvitePayload(payload)}`;
+        const shortHost = turnUrl.includes('global.relay.metered.ca') ? 'm' : turnUrl;
+        const compact = `${state.roomCode}|${shortHost}|${turnUser}|${turnPass}|${forceRelay}`;
+        return `${base}#i=${toUrlB64(compact)}`;
       }
 
       $('copyRoomLinkBtn').addEventListener('click', () => {
         if (!state.roomCode) { showToast('Tap Start first'); return; }
         const hasTurn = !!loadPref('fc_turn_url', '').trim();
-        copyText(buildInviteUrl(), hasTurn ? 'Invite link (with TURN relay) copied!' : 'Invite link copied!');
+        copyText(buildInviteUrl(), hasTurn ? 'Short link (with relay) copied! Paste in WhatsApp/SMS' : 'Short link copied! Paste in WhatsApp/SMS');
       });
 
-      $('shareRoomLinkBtn').addEventListener('click', async () => {
+      $('shareWhatsAppBtn').addEventListener('click', () => {
         if (!state.roomCode) { showToast('Tap Start first'); return; }
-        const url = buildInviteUrl();
-        if (navigator.share) {
-          try {
-            await navigator.share({
-              title: 'FieldCom Walkie-Talkie',
-              text: `Join my FieldCom walkie-talkie room (${state.roomCode}):`,
-              url,
-            });
-            return;
-          } catch (e) {
-            if (e && e.name === 'AbortError') return;
-          }
-        }
-        copyText(url, 'Invite link copied!');
+        const msg = `Join my FieldCom walkie-talkie (Room ${state.roomCode}): ${buildInviteUrl()}`;
+        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+      });
+
+      $('shareSmsBtn').addEventListener('click', () => {
+        if (!state.roomCode) { showToast('Tap Start first'); return; }
+        const msg = `Join my FieldCom walkie-talkie (Room ${state.roomCode}): ${buildInviteUrl()}`;
+        window.location.href = `sms:?&body=${encodeURIComponent(msg)}`;
       });
 
       $('oneTapJoinBtn').addEventListener('click', () => {
@@ -2114,7 +2151,7 @@
           let configuredRelay = false;
 
           const hash = window.location.hash || '';
-          const inviteMatch = hash.match(/invite=([A-Za-z0-9_-]+)/);
+          const inviteMatch = hash.match(/(?:^|[#&])(?:i|invite)=([A-Za-z0-9_-]+)/);
           if (inviteMatch && inviteMatch[1]) {
             const data = decodeInvitePayload(inviteMatch[1]);
             if (data && data.r) {
