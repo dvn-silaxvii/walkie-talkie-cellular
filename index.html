@@ -226,6 +226,9 @@
           <svg id="muteIconOn" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
           <svg id="muteIconOff" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
         </button>
+        <button id="debugBtn" class="hw-btn w-9 h-9 rounded-xl flex items-center justify-center text-zinc-300 hover:text-white" title="Audio & Network Diagnostics" aria-label="Open audio and network diagnostics">
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        </button>
         <button id="helpBtn" class="hw-btn w-9 h-9 rounded-xl flex items-center justify-center text-zinc-300 hover:text-white" title="4G/5G Connection Guide" aria-label="Open 4G/5G connection guide">
           <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         </button>
@@ -327,6 +330,7 @@
 
     <!-- Remote Audio Element for WebRTC (kept out of display:none for iOS Safari) -->
     <audio id="remoteAudio" autoplay playsinline style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;"></audio>
+    <audio id="loopbackAudio" playsinline style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;"></audio>
     <div id="audioUnlockBar" class="hidden px-5 pb-3">
       <button id="audioUnlockBtn" class="w-full py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-lg transition">
         Tap to Enable Incoming Speaker Audio
@@ -369,8 +373,16 @@
         <button id="closePairModal" class="text-zinc-400 hover:text-white text-lg leading-none px-1" aria-label="Close">&times;</button>
       </div>
       <p class="text-[11px] text-zinc-400 leading-relaxed mb-3">
-        No long codes to copy. One phone creates a short room code; the other enters it (or opens the share link) to connect automatically.
+        Create a room and send the invite link—your TURN relay settings travel privately inside the link so your friend connects in one tap.
       </p>
+
+      <div id="inviteReadyBanner" class="hidden mb-3 rounded-xl bg-emerald-950/60 border border-emerald-600/60 p-3 space-y-2">
+        <div class="text-xs font-bold text-emerald-300" id="inviteBannerTitle">Invite Loaded — Ready to Connect</div>
+        <div class="text-[11px] text-emerald-100/80" id="inviteBannerSub">Room code and relay server configured automatically.</div>
+        <button id="oneTapJoinBtn" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold tracking-wide shadow-lg transition">
+          Tap to Connect &amp; Enable Mic
+        </button>
+      </div>
 
       <div class="space-y-3">
         <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-3">
@@ -379,9 +391,10 @@
             <div id="myRoomCode" class="flex-1 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-center font-mono text-base font-bold tracking-[0.22em] text-emerald-300 select-all">-----</div>
             <button id="hostRoomBtn" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shrink-0">Start</button>
           </div>
-          <div class="grid grid-cols-2 gap-1.5 mt-2">
+          <div class="grid grid-cols-3 gap-1.5 mt-2">
             <button id="copyRoomCodeBtn" class="py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium">Copy Code</button>
             <button id="copyRoomLinkBtn" class="py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sky-300 text-[11px] font-medium">Copy Link</button>
+            <button id="shareRoomLinkBtn" class="py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-semibold">Share</button>
           </div>
         </div>
 
@@ -437,6 +450,62 @@
     </div>
   </div>
 
+  <!-- Diagnostics / Debug Modal -->
+  <div id="debugModal" class="fixed inset-0 modal-backdrop hidden items-center justify-center p-4 z-40" role="dialog" aria-modal="true" aria-labelledby="debugModalTitle">
+    <div class="w-full max-w-sm bg-zinc-900 border border-zinc-700 rounded-2xl p-4 shadow-2xl max-h-[90vh] overflow-y-auto space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 id="debugModalTitle" class="text-sm font-bold text-zinc-100">Browser & Audio Diagnostics</h3>
+        <button id="closeDebugModal" class="text-zinc-400 hover:text-white text-lg leading-none px-1" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 text-[11px] font-mono">
+        <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2">
+          <div class="text-[9px] text-zinc-500 uppercase">Browser</div>
+          <div id="dbgBrowser" class="text-zinc-200 truncate">—</div>
+        </div>
+        <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2">
+          <div class="text-[9px] text-zinc-500 uppercase">HTTPS / Mic API</div>
+          <div id="dbgSecure" class="text-zinc-200 truncate">—</div>
+        </div>
+        <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2">
+          <div class="text-[9px] text-zinc-500 uppercase">Audio Engine</div>
+          <div id="dbgAudioCtx" class="text-zinc-200 truncate">—</div>
+        </div>
+        <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2">
+          <div class="text-[9px] text-zinc-500 uppercase">Mic Track</div>
+          <div id="dbgMicState" class="text-zinc-200 truncate">—</div>
+        </div>
+        <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2 col-span-2">
+          <div class="text-[9px] text-zinc-500 uppercase">WebRTC ICE / Relay Path</div>
+          <div id="dbgIceState" class="text-zinc-200 truncate">—</div>
+        </div>
+      </div>
+
+      <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2.5">
+        <div class="flex items-center justify-between text-[10px] font-mono text-zinc-400 mb-1">
+          <span>LIVE MIC LEVEL</span>
+          <span id="dbgMicDb">0%</span>
+        </div>
+        <div class="w-full h-2.5 bg-zinc-900 rounded-full overflow-hidden border border-zinc-800">
+          <div id="dbgMicBar" class="h-full bg-emerald-400 transition-all duration-75" style="width:0%"></div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button id="dbgBeepBtn" class="py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-100">Test Speaker</button>
+        <button id="dbgResetMicBtn" class="py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white">Reset Mic</button>
+      </div>
+
+      <div class="bg-black/50 border border-zinc-800 rounded-xl p-2">
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-[10px] font-mono text-zinc-500 uppercase">Event Trace</span>
+          <button id="dbgCopyBtn" class="text-[10px] text-sky-400 hover:text-sky-300 font-medium">Copy Log</button>
+        </div>
+        <div id="dbgLogBox" class="log-scroll max-h-28 overflow-y-auto text-[10px] font-mono text-zinc-400 space-y-0.5 leading-snug"></div>
+      </div>
+    </div>
+  </div>
+
   <script>
     (function () {
       const CHANNELS = [
@@ -484,8 +553,14 @@
         analyser: null,
         remoteAnalyser: null,
         activePlayback: null,
-        mediaRecorder: null,
-        recordedChunks: [],
+        pcmProcessor: null,
+        pcmSink: null,
+        pcmBuffers: [],
+        pcmSampleRate: 44100,
+        isPcmRecording: false,
+        micPeak: 0,
+        icePath: 'Not connected',
+        debugLines: [],
         demoPhase: 0,
         wakeLock: null,
         // PeerJS / WebRTC state
@@ -530,6 +605,7 @@
       const toast = $('toast');
       const waveCanvas = $('waveCanvas');
       const remoteAudio = $('remoteAudio');
+      const loopbackAudio = $('loopbackAudio');
       const audioUnlockBar = $('audioUnlockBar');
       const audioUnlockBtn = $('audioUnlockBtn');
       const rtcStateLabel = $('rtcStateLabel');
@@ -539,6 +615,59 @@
       const turnUserInput = $('turnUserInput');
       const turnPassInput = $('turnPassInput');
       const forceTurnToggle = $('forceTurnToggle');
+      const inviteReadyBanner = $('inviteReadyBanner');
+      const inviteBannerTitle = $('inviteBannerTitle');
+      const inviteBannerSub = $('inviteBannerSub');
+
+      const dbgBrowser = $('dbgBrowser');
+      const dbgSecure = $('dbgSecure');
+      const dbgAudioCtx = $('dbgAudioCtx');
+      const dbgMicState = $('dbgMicState');
+      const dbgIceState = $('dbgIceState');
+      const dbgMicBar = $('dbgMicBar');
+      const dbgMicDb = $('dbgMicDb');
+      const dbgLogBox = $('dbgLogBox');
+
+      function detectBrowserName() {
+        const ua = navigator.userAgent || '';
+        if (/GSA\//i.test(ua)) return 'Google App';
+        if (/SamsungBrowser/i.test(ua)) return 'Samsung Internet';
+        if (/Firefox|FxiOS/i.test(ua)) return 'Firefox';
+        if (/EdgA?|EdgiOS/i.test(ua)) return 'Edge';
+        if (/CriOS|Chrome/i.test(ua)) return 'Chrome';
+        if (/Safari/i.test(ua)) return 'Safari';
+        return 'Web Browser';
+      }
+
+      function addDebug(msg) {
+        const ts = new Date().toTimeString().slice(0, 8);
+        state.debugLines.unshift(`[${ts}] ${msg}`);
+        if (state.debugLines.length > 35) state.debugLines.pop();
+        if (dbgLogBox) {
+          dbgLogBox.innerHTML = state.debugLines
+            .map((l) => `<div>${escapeHtml(l)}</div>`)
+            .join('');
+        }
+      }
+
+      function updateDiagnostics() {
+        if (!dbgBrowser) return;
+        dbgBrowser.textContent = detectBrowserName();
+        const hasMd = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+        dbgSecure.textContent = `${window.isSecureContext ? 'HTTPS' : 'INSECURE'} · ${hasMd ? 'MIC OK' : 'NO MIC API'}`;
+        dbgAudioCtx.textContent = state.audioCtx
+          ? `${state.audioCtx.state} · ${state.audioCtx.sampleRate}Hz`
+          : 'Not started';
+        if (state.micStream) {
+          const t = state.micStream.getAudioTracks()[0];
+          dbgMicState.textContent = t
+            ? `${t.readyState} · ${t.enabled ? 'UNMUTED' : 'MUTED'}${t.muted ? ' (OS muted)' : ''}`
+            : 'No audio track';
+        } else {
+          dbgMicState.textContent = 'Inactive';
+        }
+        dbgIceState.textContent = state.icePath;
+      }
 
       let toastTimer = null;
       function showToast(msg) {
@@ -748,6 +877,7 @@
 
         rtcStateLabel.textContent = `Status: ${state.rtcStatus}`;
         updateNetworkBadge();
+        updateDiagnostics();
       }
 
       // Render Transmission Log
@@ -804,6 +934,8 @@
       function stopActivePlayback() {
         if (!state.activePlayback) return;
         try {
+          state.activePlayback.onended = null;
+          state.activePlayback.onerror = null;
           if (typeof state.activePlayback.stop === 'function') state.activePlayback.stop();
           else if (typeof state.activePlayback.pause === 'function') state.activePlayback.pause();
         } catch (e) {}
@@ -863,71 +995,177 @@
         }
 
         const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        state.activePlayback = audio;
-        audio.onended = () => {
-          if (state.activePlayback === audio) state.activePlayback = null;
+        loopbackAudio.src = url;
+        loopbackAudio.muted = false;
+        state.activePlayback = loopbackAudio;
+        loopbackAudio.onended = () => {
+          if (state.activePlayback === loopbackAudio) state.activePlayback = null;
           URL.revokeObjectURL(url);
           state.playing = false;
           playRogerBeep();
           renderUI();
         };
-        audio.onerror = () => {
+        loopbackAudio.onerror = () => {
           URL.revokeObjectURL(url);
           state.playing = false;
+          showToast('Recorded audio format unsupported — tap Play');
           renderUI();
         };
-        audio.play().catch(() => {
+        loopbackAudio.play().catch(() => {
           state.playing = false;
+          showToast('Tap Play in log to hear recording');
           renderUI();
         });
       }
 
-      // Microphone access helper
+      // Encode Float32 PCM chunks into a universal 16-bit mono WAV Blob (works on ALL browsers)
+      function encodeWavBlob(chunks, sampleRate) {
+        let totalLen = 0;
+        for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+        const buffer = new ArrayBuffer(44 + totalLen * 2);
+        const view = new DataView(buffer);
+        const writeStr = (off, s) => {
+          for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+        };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + totalLen * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true); // PCM
+        view.setUint16(22, 1, true); // Mono
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, totalLen * 2, true);
+        let offset = 44;
+        for (let c = 0; c < chunks.length; c++) {
+          const ch = chunks[c];
+          for (let i = 0; i < ch.length; i++) {
+            const s = Math.max(-1, Math.min(1, ch[i]));
+            view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+            offset += 2;
+          }
+        }
+        return new Blob([buffer], { type: 'audio/wav' });
+      }
+
+      function stopPcmNodes() {
+        if (state.pcmProcessor) {
+          try { state.pcmProcessor.disconnect(); } catch (e) {}
+          state.pcmProcessor.onaudioprocess = null;
+          state.pcmProcessor = null;
+        }
+        if (state.pcmSink) {
+          try { state.pcmSink.disconnect(); } catch (e) {}
+          state.pcmSink = null;
+        }
+        state.isPcmRecording = false;
+      }
+
+      function releaseMic() {
+        stopPcmNodes();
+        if (state.micStream) {
+          state.micStream.getTracks().forEach((t) => {
+            try { t.stop(); } catch (e) {}
+          });
+          state.micStream = null;
+        }
+        state.analyser = null;
+        addDebug('Mic released');
+        updateDiagnostics();
+      }
+
+      // Cross-browser Microphone access helper (Chrome, Firefox, Safari, Samsung, Google App)
       async function ensureMic() {
         if (state.micStream && state.micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
           return state.micStream;
         }
-        state.micStream = null;
-        state.analyser = null;
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        releaseMic();
+
+        if (!window.isSecureContext) {
+          addDebug('Blocked: page is not HTTPS');
+          showToast('Mic requires HTTPS link');
           return null;
         }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          addDebug('Blocked: mediaDevices API missing in this browser');
+          showToast('Open in Chrome, Firefox, or Safari for mic access');
+          return null;
+        }
+
+        let stream = null;
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({
+          stream = await navigator.mediaDevices.getUserMedia({
             audio: {
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
             }
           });
-          state.micStream = stream;
-          const ctx = ensureAudioCtx();
-          if (ctx) {
+          addDebug('Mic acquired (processed audio)');
+        } catch (firstErr) {
+          const fname = firstErr && firstErr.name ? firstErr.name : 'Error';
+          if (fname === 'NotAllowedError' || fname === 'PermissionDeniedError') {
+            addDebug(`Mic denied: ${fname}`);
+            showToast('Mic permission blocked — allow in browser settings');
+            updateDiagnostics();
+            return null;
+          }
+          // Fallback for Firefox / WebViews that reject specific constraints
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            addDebug(`Mic acquired via basic fallback (after ${fname})`);
+          } catch (e) {
+            const name = e && e.name ? e.name : 'Error';
+            addDebug(`Mic failed: ${name}`);
+            if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+              showToast('Mic permission blocked — allow in browser settings');
+            } else if (name === 'NotReadableError') {
+              showToast('Mic is busy in another app or headset');
+            } else if (name === 'NotFoundError') {
+              showToast('No microphone found on device');
+            } else {
+              showToast(`Mic error: ${name}`);
+            }
+            updateDiagnostics();
+            return null;
+          }
+        }
+
+        state.micStream = stream;
+        const ctx = ensureAudioCtx();
+        if (ctx) {
+          try {
             const source = ctx.createMediaStreamSource(stream);
             const analyser = ctx.createAnalyser();
             analyser.fftSize = 128;
             source.connect(analyser);
             state.analyser = analyser;
+            state.micSourceNode = source;
+          } catch (e) {
+            addDebug(`Analyser attach skipped: ${e.message || e.name}`);
           }
-          // Keep mic muted until PTT is held in Live mode
-          if (state.mode === 'live' && !state.transmitting) {
-            stream.getAudioTracks().forEach((track) => { track.enabled = false; });
-          }
-          return stream;
-        } catch (e) {
-          const name = e && e.name ? e.name : 'Error';
-          if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-            showToast('Mic permission blocked — allow in browser settings');
-          } else if (name === 'NotReadableError') {
-            showToast('Mic is busy in another app or headset');
-          } else if (name === 'NotFoundError') {
-            showToast('No microphone found on device');
-          } else {
-            showToast(`Mic error: ${name}`);
-          }
-          return null;
         }
+        if (state.mode === 'live' && !state.transmitting) {
+          stream.getAudioTracks().forEach((track) => { track.enabled = false; });
+        }
+        // Hot-swap fresh mic track into any active WebRTC call
+        if (state.mediaCall && state.mediaCall.peerConnection) {
+          const newTrack = stream.getAudioTracks()[0];
+          if (newTrack) {
+            const sender = state.mediaCall.peerConnection
+              .getSenders()
+              .find((s) => s.track && s.track.kind === 'audio');
+            if (sender && typeof sender.replaceTrack === 'function') {
+              sender.replaceTrack(newTrack).then(() => addDebug('Hot-swapped mic into live call')).catch(() => {});
+            }
+          }
+        }
+        updateDiagnostics();
+        return stream;
       }
 
       // Timer loop
@@ -991,6 +1229,18 @@
           ctx.fillRect(x, y, barW, barH);
         }
         ctx.globalAlpha = 1;
+        if (state.analyser && dbgMicBar) {
+          const td = new Uint8Array(state.analyser.fftSize);
+          state.analyser.getByteTimeDomainData(td);
+          let peak = 0;
+          for (let i = 0; i < td.length; i++) {
+            const v = Math.abs(td[i] - 128) / 128;
+            if (v > peak) peak = v;
+          }
+          const pct = Math.min(100, Math.round(peak * 180));
+          dbgMicBar.style.width = pct + '%';
+          dbgMicDb.textContent = pct + '%';
+        }
         state.waveRaf = requestAnimationFrame(drawWave);
       }
 
@@ -1026,34 +1276,33 @@
             state.dataChannel.send(JSON.stringify({ type: 'tx_start', from: state.callsign }));
           }
         } else {
-          state.recordedChunks = [];
-          if (stream && typeof MediaRecorder !== 'undefined') {
+          // Universal PCM WAV capture via Web Audio (works identically on Chrome, Firefox, Safari, Google App)
+          stopPcmNodes();
+          state.pcmBuffers = [];
+          const ctx = ensureAudioCtx();
+          if (stream && ctx && typeof ctx.createScriptProcessor === 'function') {
             try {
-              const mr = new MediaRecorder(stream);
-              mr.ondataavailable = (ev) => {
-                if (ev.data && ev.data.size > 0) state.recordedChunks.push(ev.data);
+              if (ctx.state === 'suspended') await ctx.resume();
+              state.pcmSampleRate = ctx.sampleRate || 44100;
+              const src = state.micSourceNode || ctx.createMediaStreamSource(stream);
+              const proc = ctx.createScriptProcessor(4096, 1, 1);
+              const silentGain = ctx.createGain();
+              silentGain.gain.value = 0; // keep node running without echo feedback
+              proc.onaudioprocess = (ev) => {
+                if (!state.isPcmRecording) return;
+                const input = ev.inputBuffer.getChannelData(0);
+                state.pcmBuffers.push(new Float32Array(input));
               };
-              mr.onstop = () => {
-                const dur = ((performance.now() - state.txStart) / 1000).toFixed(1);
-                if (state.recordedChunks.length > 0) {
-                  const blob = new Blob(state.recordedChunks, { type: mr.mimeType || 'audio/webm' });
-                  addLog({
-                    kind: 'tx',
-                    tag: 'ECHO',
-                    from: state.callsign,
-                    note: `${dur}s burst`,
-                    audioBlob: blob,
-                  });
-                  playRecordedBlob(blob);
-                } else {
-                  playRogerBeep();
-                }
-              };
-              state.mediaRecorder = mr;
-              mr.start();
+              src.connect(proc);
+              proc.connect(silentGain);
+              silentGain.connect(ctx.destination);
+              state.pcmProcessor = proc;
+              state.pcmSink = silentGain;
+              state.isPcmRecording = true;
+              addDebug(`Loopback PCM recording (${state.pcmSampleRate}Hz)`);
             } catch (e) {
-              state.mediaRecorder = null;
-              showToast('Mic recording unavailable — demo burst');
+              addDebug(`PCM capture error: ${e.message || e.name}`);
+              showToast('Mic capture failed — check Diagnostics');
             }
           } else {
             showToast('Allow microphone access for live voice loopback');
@@ -1085,10 +1334,24 @@
             note: `${dur}s live`,
           });
         } else {
-          if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
-            try {
-              state.mediaRecorder.stop();
-            } catch (e) {
+          if (state.isPcmRecording) {
+            const chunks = state.pcmBuffers.slice();
+            const sr = state.pcmSampleRate;
+            stopPcmNodes();
+            state.pcmBuffers = [];
+            if (chunks.length > 0) {
+              const wavBlob = encodeWavBlob(chunks, sr);
+              addDebug(`Captured WAV (${(wavBlob.size / 1024).toFixed(1)} KB)`);
+              addLog({
+                kind: 'tx',
+                tag: 'ECHO',
+                from: state.callsign,
+                note: `${dur}s WAV`,
+                audioBlob: wavBlob,
+              });
+              playRecordedBlob(wavBlob);
+            } else {
+              showToast('Hold button slightly longer to record');
               playRogerBeep();
             }
           } else {
@@ -1169,7 +1432,16 @@
         return cfg;
       }
 
+      let joinTimeout = null;
+      function clearJoinTimeout() {
+        if (joinTimeout) {
+          clearTimeout(joinTimeout);
+          joinTimeout = null;
+        }
+      }
+
       function closePeer() {
+        clearJoinTimeout();
         if (state.mediaCall) {
           try { state.mediaCall.close(); } catch (e) {}
           state.mediaCall = null;
@@ -1196,6 +1468,7 @@
       function bindDataConnection(conn) {
         state.dataChannel = conn;
         conn.on('open', () => {
+          clearJoinTimeout();
           state.rtcConnected = true;
           state.rtcStatus = 'Connected';
           requestWakeLock();
@@ -1243,12 +1516,51 @@
         });
       }
 
+      function inspectIceConnection(pc) {
+        if (!pc) return;
+        const updateIce = () => {
+          const st = pc.iceConnectionState || pc.connectionState || 'checking';
+          state.icePath = `ICE: ${st}`;
+          addDebug(`WebRTC ICE -> ${st}`);
+          if (st === 'connected' || st === 'completed') {
+            if (typeof pc.getStats === 'function') {
+              pc.getStats().then((stats) => {
+                let activePair = null;
+                const candidates = {};
+                stats.forEach((r) => {
+                  if (r.type === 'local-candidate' || r.type === 'remote-candidate') {
+                    candidates[r.id] = r;
+                  }
+                  if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded')) {
+                    activePair = r;
+                  }
+                });
+                if (activePair && candidates[activePair.localCandidateId]) {
+                  const lc = candidates[activePair.localCandidateId];
+                  const kind = lc.candidateType === 'relay' ? 'TURN RELAY' : lc.candidateType.toUpperCase();
+                  state.icePath = `${st} · ${kind} (${lc.protocol || 'udp'})`;
+                  addDebug(`Active path: ${state.icePath}`);
+                  updateDiagnostics();
+                }
+              }).catch(() => {});
+            }
+          }
+          updateDiagnostics();
+        };
+        pc.addEventListener('iceconnectionstatechange', updateIce);
+        updateIce();
+      }
+
       function bindMediaCall(call) {
         state.mediaCall = call;
+        if (call && call.peerConnection) {
+          inspectIceConnection(call.peerConnection);
+        }
         call.on('stream', (remoteStream) => {
           const tracks = remoteStream ? remoteStream.getAudioTracks() : [];
           remoteAudio.srcObject = remoteStream;
           remoteAudio.muted = false;
+          remoteAudio.volume = 1.0;
           state.hasRemoteAudio = tracks.length > 0;
           try {
             const ctx = ensureAudioCtx();
@@ -1325,8 +1637,16 @@
           renderUI();
           showToast(`Room ${code} ready — share code or link`);
         });
-        peer.on('connection', (conn) => bindDataConnection(conn));
+        peer.on('connection', (conn) => {
+          if (state.dataChannel && state.dataChannel !== conn) {
+            try { state.dataChannel.close(); } catch (e) {}
+          }
+          bindDataConnection(conn);
+        });
         peer.on('call', async (call) => {
+          if (state.mediaCall && state.mediaCall !== call) {
+            try { state.mediaCall.close(); } catch (e) {}
+          }
           const liveStream = await ensureMic();
           if (liveStream && !state.transmitting) {
             liveStream.getAudioTracks().forEach((t) => { t.enabled = false; });
@@ -1368,6 +1688,15 @@
             const call = peer.call(targetId, stream);
             bindMediaCall(call);
             state.rtcStatus = `Connecting to ${code}…`;
+            clearJoinTimeout();
+            joinTimeout = setTimeout(() => {
+              if (!state.rtcConnected) {
+                state.rtcStatus = 'Timed out — check Host & TURN relay';
+                addDebug('Join timeout (12s) — verify Host is waiting & TURN relay');
+                showToast('Connection slow — check Host & TURN relay');
+                renderUI();
+              }
+            }, 12000);
           } else {
             showToast('Allow microphone access so voice can connect');
             state.rtcStatus = 'Mic blocked — voice disabled';
@@ -1515,6 +1844,7 @@
       // PTT Pointer Events
       pttBtn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
+        ensureAudioCtx();
         if (state.latch) {
           if (state.transmitting) stopTransmit();
           else startTransmit();
@@ -1589,20 +1919,76 @@
         showToast('Speaker audio enabled');
       });
 
-      $('hostRoomBtn').addEventListener('click', hostRoom);
+      $('hostRoomBtn').addEventListener('click', () => { persistTurnInputs(); hostRoom(); });
 
       $('copyRoomCodeBtn').addEventListener('click', () => {
         if (!state.roomCode) { showToast('Tap Start first'); return; }
         copyText(state.roomCode, `Code ${state.roomCode} copied`);
       });
 
+      function encodeInvitePayload(obj) {
+        const json = JSON.stringify(obj);
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+
+      function decodeInvitePayload(str) {
+        const pad = str.length % 4 ? '='.repeat(4 - (str.length % 4)) : '';
+        const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return JSON.parse(new TextDecoder().decode(bytes));
+      }
+
+      function buildInviteUrl() {
+        persistTurnInputs();
+        const base = window.location.href.split('?')[0].split('#')[0];
+        const payload = { r: state.roomCode };
+        const turnUrl = loadPref('fc_turn_url', '').trim();
+        const turnUser = loadPref('fc_turn_user', '').trim();
+        const turnPass = loadPref('fc_turn_pass', '').trim();
+        const forceRelay = loadPref('fc_turn_force', '0') === '1';
+        if (turnUrl) {
+          payload.u = turnUrl;
+          if (turnUser) payload.n = turnUser;
+          if (turnPass) payload.p = turnPass;
+          if (forceRelay) payload.f = 1;
+        }
+        return `${base}#invite=${encodeInvitePayload(payload)}`;
+      }
+
       $('copyRoomLinkBtn').addEventListener('click', () => {
         if (!state.roomCode) { showToast('Tap Start first'); return; }
-        const base = window.location.href.split('?')[0].split('#')[0];
-        copyText(`${base}?room=${encodeURIComponent(state.roomCode)}`, 'Room link copied!');
+        const hasTurn = !!loadPref('fc_turn_url', '').trim();
+        copyText(buildInviteUrl(), hasTurn ? 'Invite link (with TURN relay) copied!' : 'Invite link copied!');
       });
 
-      $('joinRoomBtn').addEventListener('click', () => joinRoom(joinCodeInput.value));
+      $('shareRoomLinkBtn').addEventListener('click', async () => {
+        if (!state.roomCode) { showToast('Tap Start first'); return; }
+        const url = buildInviteUrl();
+        if (navigator.share) {
+          try {
+            await navigator.share({
+              title: 'FieldCom Walkie-Talkie',
+              text: `Join my FieldCom walkie-talkie room (${state.roomCode}):`,
+              url,
+            });
+            return;
+          } catch (e) {
+            if (e && e.name === 'AbortError') return;
+          }
+        }
+        copyText(url, 'Invite link copied!');
+      });
+
+      $('oneTapJoinBtn').addEventListener('click', () => {
+        inviteReadyBanner.classList.add('hidden');
+        joinRoom(joinCodeInput.value);
+      });
+
+      $('joinRoomBtn').addEventListener('click', () => { persistTurnInputs(); joinRoom(joinCodeInput.value); });
 
       joinCodeInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -1611,11 +1997,21 @@
         }
       });
 
-      $('saveTurnBtn').addEventListener('click', () => {
+      function persistTurnInputs() {
         savePref('fc_turn_url', turnUrlInput.value.trim());
         savePref('fc_turn_user', turnUserInput.value.trim());
         savePref('fc_turn_pass', turnPassInput.value.trim());
         savePref('fc_turn_force', forceTurnToggle.checked ? '1' : '0');
+      }
+
+      [turnUrlInput, turnUserInput, turnPassInput].forEach((el) => {
+        el.addEventListener('change', persistTurnInputs);
+      });
+      forceTurnToggle.addEventListener('change', persistTurnInputs);
+
+      $('saveTurnBtn').addEventListener('click', () => {
+        persistTurnInputs();
+        addDebug('TURN relay settings saved');
         showToast('TURN relay settings saved — reconnect to apply');
       });
 
@@ -1624,6 +2020,48 @@
         state.roomCode = '';
         myRoomCode.textContent = '-----';
         showToast('Disconnected');
+      });
+
+      // Diagnostics modal
+      const debugModal = $('debugModal');
+      const openDebug = () => {
+        updateDiagnostics();
+        debugModal.classList.remove('hidden');
+        debugModal.classList.add('flex');
+      };
+      const closeDebug = () => {
+        debugModal.classList.add('hidden');
+        debugModal.classList.remove('flex');
+      };
+      $('debugBtn').addEventListener('click', openDebug);
+      $('closeDebugModal').addEventListener('click', closeDebug);
+      debugModal.addEventListener('click', (e) => {
+        if (e.target === debugModal) closeDebug();
+      });
+      $('dbgBeepBtn').addEventListener('click', () => {
+        ensureAudioCtx();
+        playRogerBeep();
+        addDebug('Manual speaker beep played');
+        updateDiagnostics();
+        showToast('Speaker beep played');
+      });
+      $('dbgResetMicBtn').addEventListener('click', async () => {
+        releaseMic();
+        const s = await ensureMic();
+        if (s) {
+          s.getAudioTracks().forEach((t) => { t.enabled = true; });
+          showToast('Mic reset & active — speak to test meter');
+        }
+        updateDiagnostics();
+      });
+      $('dbgCopyBtn').addEventListener('click', () => {
+        const summary = [
+          `Browser: ${detectBrowserName()}`,
+          `HTTPS: ${window.isSecureContext}`,
+          `ICE: ${state.icePath}`,
+          ...state.debugLines,
+        ].join('\n');
+        copyText(summary, 'Diagnostics copied');
       });
 
       // Help modal
@@ -1654,6 +2092,7 @@
           closeChannelModal();
           closePairModal();
           closeHelp();
+          closeDebug();
         }
       });
 
@@ -1669,20 +2108,62 @@
         }
       });
 
-      try {
-        const params = new URLSearchParams(window.location.search);
-        const urlRoom = params.get('room');
-        if (urlRoom) {
-          joinCodeInput.value = urlRoom.toUpperCase().slice(0, 10);
-          state.mode = 'live';
-          setTimeout(() => openPairModal(), 150);
+      function applyInviteFromUrl() {
+        try {
+          let invitedRoom = '';
+          let configuredRelay = false;
+
+          const hash = window.location.hash || '';
+          const inviteMatch = hash.match(/invite=([A-Za-z0-9_-]+)/);
+          if (inviteMatch && inviteMatch[1]) {
+            const data = decodeInvitePayload(inviteMatch[1]);
+            if (data && data.r) {
+              invitedRoom = String(data.r).toUpperCase().slice(0, 10);
+            }
+            if (data && data.u) {
+              savePref('fc_turn_url', String(data.u).trim());
+              savePref('fc_turn_user', String(data.n || '').trim());
+              savePref('fc_turn_pass', String(data.p || '').trim());
+              savePref('fc_turn_force', data.f ? '1' : '0');
+              turnUrlInput.value = loadPref('fc_turn_url', '');
+              turnUserInput.value = loadPref('fc_turn_user', '');
+              turnPassInput.value = loadPref('fc_turn_pass', '');
+              forceTurnToggle.checked = loadPref('fc_turn_force', '0') === '1';
+              configuredRelay = true;
+              addDebug('Auto-configured TURN relay from invite link');
+            }
+            // Scrub sensitive relay credentials from the browser address bar
+            try {
+              window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            } catch (e) {}
+          } else {
+            const params = new URLSearchParams(window.location.search);
+            const urlRoom = params.get('room');
+            if (urlRoom) invitedRoom = urlRoom.toUpperCase().slice(0, 10);
+          }
+
+          if (invitedRoom) {
+            joinCodeInput.value = invitedRoom;
+            state.mode = 'live';
+            inviteBannerTitle.textContent = `Room ${invitedRoom} Ready`;
+            inviteBannerSub.textContent = configuredRelay
+              ? 'Relay server & room code configured automatically. Tap below to connect.'
+              : 'Room code loaded. Tap below to connect and enable your mic.';
+            inviteReadyBanner.classList.remove('hidden');
+            setTimeout(() => openPairModal(), 120);
+          }
+        } catch (e) {
+          addDebug('Could not parse invite link');
         }
-      } catch (e) {}
+      }
+      applyInviteFromUrl();
+      window.addEventListener('hashchange', applyInviteFromUrl);
 
       window.addEventListener('resize', resizeCanvas);
       resizeCanvas();
       renderUI();
       renderLogs();
+      addDebug(`Ready on ${detectBrowserName()} (${window.isSecureContext ? 'HTTPS' : 'HTTP'})`);
       drawWave();
     })();
   </script>
