@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -886,6 +887,16 @@
           }
           return stream;
         } catch (e) {
+          const name = e && e.name ? e.name : 'Error';
+          if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+            showToast('Mic permission blocked — allow in browser settings');
+          } else if (name === 'NotReadableError') {
+            showToast('Mic is busy in another app or headset');
+          } else if (name === 'NotFoundError') {
+            showToast('No microphone found on device');
+          } else {
+            showToast(`Mic error: ${name}`);
+          }
           return null;
         }
       }
@@ -966,10 +977,12 @@
         const stream = await ensureMic();
         if (!state.transmitting) return; // released while waiting for permission
 
+        if (stream) {
+          stream.getAudioTracks().forEach((t) => { t.enabled = true; });
+        }
+
         if (state.mode === 'live') {
-          if (stream) {
-            stream.getAudioTracks().forEach((t) => { t.enabled = true; });
-          } else {
+          if (!stream) {
             showToast('Mic unavailable — simulated PTT active');
           }
           if (state.dataChannel && state.dataChannel.open) {
@@ -1532,3 +1545,4 @@
   </script>
 </body>
 </html>
+```
